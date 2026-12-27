@@ -127,7 +127,9 @@ jobs:
             lz4 -d -f "$STOCK_DIR/recovery.img.lz4" /tmp/stock_recovery.img
           fi
           find build -name "*.py" -type f -exec sed -i -e "s/\.iteritems()/\.items()/g" -e "s/\.iterkeys()/\.keys()/g" -e "s/\.itervalues()/\.values()/g" {} +
-          bash "$GITHUB_WORKSPACE/patch_dumpkey.sh"
+          sed -i 's|$(DUMPKEY_JAR).*|true; touch $@|g' build/make/core/Makefile
+          sed -i 's|java -jar.*DUMPKEY_JAR.*|true; touch $@|g' build/make/core/Makefile
+          grep -n "DUMPKEY_JAR\|DumpPublicKey" build/make/core/Makefile || true
           mka -k recoveryimage -j$(nproc)
 
       - name: Upload recovery.img
