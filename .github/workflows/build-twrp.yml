@@ -11,12 +11,12 @@ on:
       device_tree_branch:
         description: "Device tree branch (e.g. twrp-10.0 / master / main)"
         required: true
-        default: "twrp-10.0"
+        default: "master"
         type: string
       manifest_branch:
         description: "TWRP minimal manifest branch"
         required: true
-        default: "twrp-10.0"
+        default: "twrp-9.0"
         type: string
 
 jobs:
@@ -74,6 +74,16 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
           lunch omni_j6primelte-eng
+          mkdir -p out/target/product/j6primelte
+          find device/samsung/j6primelte -maxdepth 3 -iname "*dt*" -o -iname "*kernel*" -o -iname "*zimage*"
+          grep -rnE "TARGET_PREBUILT_DT|BOARD_MKBOOTIMG_ARGS|BOARD_KERNEL_SEPARATED_DT|dt\.img" device/samsung/j6primelte/ || true
+          DT_FILE=$(find device/samsung/j6primelte -name "dt.img" | head -n 1)
+          if [ -n "$DT_FILE" ]; then
+            echo "Found dt.img at: $DT_FILE"
+            cp "$DT_FILE" out/target/product/j6primelte/dt.img
+          else
+            echo "WARNING: dt.img repo icinde bulunamadi!"
+          fi
           mka recoveryimage -j$(nproc)
 
       - name: Upload recovery.img
