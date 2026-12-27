@@ -127,6 +127,7 @@ jobs:
             lz4 -d -f "$STOCK_DIR/recovery.img.lz4" /tmp/stock_recovery.img
           fi
           find build -name "*.py" -type f -exec sed -i -e "s/\.iteritems()/\.items()/g" -e "s/\.iterkeys()/\.keys()/g" -e "s/\.itervalues()/\.values()/g" {} +
+          sed -i "s|java -jar.*dumpkey\.jar.*|true|g" build/make/core/Makefile
           mka -k recoveryimage -j$(nproc)
 
       - name: Upload recovery.img
