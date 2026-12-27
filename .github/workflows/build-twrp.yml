@@ -86,6 +86,17 @@ jobs:
           else
             echo "WARNING: dt.img repo icinde bulunamadi!"
           fi
+          mkdir -p out/target/product/j6primelte
+          echo "=== DEVICE TREE DOSYALARI ==="
+          find device/samsung/j6primelte -maxdepth 3 -type f
+          DT_FILE=$(find device/samsung/j6primelte -iname "*dt.img" -o -iname "*dtb*" | head -n 1)
+          if [ -n "$DT_FILE" ]; then
+            echo "Kopyalaniyor: $DT_FILE -> out/target/product/j6primelte/dt.img"
+            cp "$DT_FILE" out/target/product/j6primelte/dt.img
+          else
+            echo "UYARI: dt.img repoda yok, test icin bos olusturuluyor"
+            touch out/target/product/j6primelte/dt.img
+          fi
           mka recoveryimage -j$(nproc)
 
       - name: Upload recovery.img
