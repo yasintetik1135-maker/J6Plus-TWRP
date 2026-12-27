@@ -126,7 +126,8 @@ jobs:
             echo "=== Orijinal recovery.img.lz4 aciliyor ==="
             lz4 -d -f "$STOCK_DIR/recovery.img.lz4" /tmp/stock_recovery.img
           fi
-          mka recoveryimage -j$(nproc)
+          find build -name "*.py" -type f -exec sed -i -e "s/\.iteritems()/\.items()/g" -e "s/\.iterkeys()/\.keys()/g" -e "s/\.itervalues()/\.values()/g" {} +
+          mka -k recoveryimage -j$(nproc)
 
       - name: Upload recovery.img
         uses: actions/upload-artifact@v4
