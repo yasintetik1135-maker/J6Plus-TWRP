@@ -116,6 +116,16 @@ jobs:
           fi
           if command -v python2 >/dev/null 2>&1; then sudo ln -sf $(which python2) /usr/local/bin/python; fi
           python3 -c "import re, pathlib; f=pathlib.Path('build/make/tools/check_radio_versions.py'); t=f.read_text(); t=re.sub(r'^(\\s*)print\\s+(?!\\()(.*)$', r'\\1print(\\2)', t, flags=re.M); f.write_text(t)"
+          STOCK_DIR="$GITHUB_WORKSPACE/prebuilt_stock"
+          mkdir -p out/target/product/j6primelte
+          if [ -f "$STOCK_DIR/boot.img.lz4" ]; then
+            echo "=== Orijinal boot.img.lz4 aciliyor ==="
+            lz4 -d -f "$STOCK_DIR/boot.img.lz4" out/target/product/j6primelte/boot.img
+          fi
+          if [ -f "$STOCK_DIR/recovery.img.lz4" ]; then
+            echo "=== Orijinal recovery.img.lz4 aciliyor ==="
+            lz4 -d -f "$STOCK_DIR/recovery.img.lz4" /tmp/stock_recovery.img
+          fi
           mka recoveryimage -j$(nproc)
 
       - name: Upload recovery.img
