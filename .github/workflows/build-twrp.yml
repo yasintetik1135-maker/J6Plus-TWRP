@@ -114,6 +114,8 @@ jobs:
             BOOT_FILE=$(find device/samsung/j6primelte -iname "*boot*.img" -o -iname "*zimage*" 2>/dev/null | head -n 1)
             [ -n "$BOOT_FILE" ] && cp "$BOOT_FILE" out/target/product/j6primelte/boot.img || touch out/target/product/j6primelte/boot.img
           fi
+          if command -v python2 >/dev/null 2>&1; then sudo ln -sf $(which python2) /usr/local/bin/python; fi
+          python3 -c "import re, pathlib; f=pathlib.Path('build/make/tools/check_radio_versions.py'); t=f.read_text(); t=re.sub(r'^(\\s*)print\\s+(?!\\()(.*)$', r'\\1print(\\2)', t, flags=re.M); f.write_text(t)"
           mka recoveryimage -j$(nproc)
 
       - name: Upload recovery.img
