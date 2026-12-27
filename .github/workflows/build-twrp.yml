@@ -6,6 +6,7 @@ on:
       device_tree_url:
         description: "j6primelte device tree GitHub URL"
         required: true
+        default: "https://github.com/ashyx/TWRP_Samsung_j6primelte"
         type: string
       device_tree_branch:
         description: "Device tree branch (e.g. twrp-10.0 / master / main)"
