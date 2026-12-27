@@ -127,16 +127,14 @@ jobs:
             lz4 -d -f "$STOCK_DIR/recovery.img.lz4" /tmp/stock_recovery.img
           fi
           find build -name "*.py" -type f -exec sed -i -e "s/\.iteritems()/\.items()/g" -e "s/\.iterkeys()/\.keys()/g" -e "s/\.itervalues()/\.values()/g" {} +
-          sed -i "s|\$(DUMPKEY_JAR).*|true; touch \$@|g; s|java -jar.*DUMPKEY_JAR.*|true; touch \$@|g" build/make/core/Makefile
-          grep -n "DUMPKEY_JAR\|DumpPublicKey" build/make/core/Makefile || true
+          bash "$GITHUB_WORKSPACE/patch_dumpkey.sh"
           python3 -c '
 p = "build/make/core/Makefile"
 with open(p, "r") as f:
     lines = f.readlines()
 out = []
 for line in lines:
-    sed -i "s|\$(DUMPKEY_JAR).*|true; touch \$@|g; s|java -jar.*DUMPKEY_JAR.*|true; touch \$@|g" build/make/core/Makefile
-    grep -n "DUMPKEY_JAR\|DumpPublicKey" build/make/core/Makefile || true
+    bash "$GITHUB_WORKSPACE/patch_dumpkey.sh"
         indent = line[:len(line) - len(line.lstrip())]
         out.append(indent + "touch $@\n")
     else:
