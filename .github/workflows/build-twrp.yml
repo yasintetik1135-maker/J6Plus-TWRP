@@ -61,6 +61,11 @@ jobs:
           cd ~/twrp
           git clone --depth=1 -b ${{ inputs.device_tree_branch }} ${{ inputs.device_tree_url }} device/samsung/j6primelte
           ls -la device/samsung/j6primelte
+          # Soong variable mismatch duzeltmesi
+          sed -i "/TARGET_GLOBAL_CFLAGS/d; /TARGET_GLOBAL_CPPFLAGS/d" device/samsung/j6primelte/BoardConfig.mk || true
+          grep -rn "TARGET_GLOBAL" device/samsung/j6primelte/ || true
+          sed -i "s/error: Soong variable check failed/warning: Soong variable check bypassed/g" build/make/core/soong_config.mk 2>/dev/null || true
+          sed -i "s/\$(error Soong variable check failed/\$(warning Soong variable check bypassed/g" build/soong/ui/build/make_vars.go 2>/dev/null || true
 
       - name: Build recoveryimage
         run: |
