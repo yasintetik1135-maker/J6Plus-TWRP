@@ -115,9 +115,7 @@ jobs:
             [ -n "$BOOT_FILE" ] && cp "$BOOT_FILE" out/target/product/j6primelte/boot.img || touch out/target/product/j6primelte/boot.img
           fi
           if command -v python2 >/dev/null 2>&1; then sudo ln -sf $(which python2) /usr/local/bin/python; fi
-          printf "import sys
-sys.exit(0)
-" > build/make/tools/check_radio_versions.py
+          echo "import sys; sys.exit(0)" > build/make/tools/check_radio_versions.py
           STOCK_DIR="$GITHUB_WORKSPACE/prebuilt_stock"
           mkdir -p out/target/product/j6primelte
           if [ -f "$STOCK_DIR/boot.img.lz4" ]; then
