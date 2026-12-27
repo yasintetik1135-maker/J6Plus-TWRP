@@ -96,6 +96,14 @@ jobs:
           else
             echo "UYARI: dt.img repoda yok, test icin bos olusturuluyor"
             touch out/target/product/j6primelte/dt.img
+          BOOT_FILE=$(find device/samsung/j6primelte -iname "*boot*.img" -o -iname "*zimage*" | head -n 1)
+          if [ -n "$BOOT_FILE" ]; then
+            echo "Kopyalaniyor: $BOOT_FILE -> out/target/product/j6primelte/boot.img"
+            cp "$BOOT_FILE" out/target/product/j6primelte/boot.img
+          else
+            echo "UYARI: boot.img repoda yok, test icin bos olusturuluyor"
+            touch out/target/product/j6primelte/boot.img
+          fi
           fi
           mka recoveryimage -j$(nproc)
 
