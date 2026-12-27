@@ -1,6 +1,8 @@
 name: Build TWRP j6primelte
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
     inputs:
       device_tree_url:
