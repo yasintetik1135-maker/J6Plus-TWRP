@@ -150,6 +150,16 @@ jobs:
               "BOARD_MKBOOTIMG_ARGS",
               "BOARD_KERNEL_SEPARATED_DT",
               "TARGET_PREBUILT_DTB",
+              "TW_INCLUDE_CRYPTO",
+              "TW_CRYPTO_USE_SYSTEM_VOLD",
+              "TW_INCLUDE_NTFS_3G",
+              "TARGET_USERIMAGES_USE_F2FS",
+              "TW_EXCLUDE_PYTHON",
+              "TW_EXCLUDE_NANO",
+              "TW_EXCLUDE_BASH",
+              "TW_EXCLUDE_TZDATA",
+              "TW_EXCLUDE_TWRPAPP",
+              "TW_EXCLUDE_ENCRYPTED_BACKUPS",
           )
           board_cfg_path = pathlib.Path("device/samsung/j6primelte/BoardConfig.mk")
           lines = board_cfg_path.read_text().splitlines()
@@ -166,6 +176,16 @@ jobs:
               f"BOARD_KERNEL_BASE := 0x{base:08x}",
               f"BOARD_KERNEL_PAGESIZE := {psize}",
               f"BOARD_MKBOOTIMG_ARGS := {mkbootimg_args}",
+              "",
+              "# Shrink TWRP ramdisk so recovery.img stays safely below 24 MiB partition size",
+              "TW_EXCLUDE_PYTHON := true",
+              "TW_EXCLUDE_NANO := true",
+              "TW_EXCLUDE_BASH := true",
+              "TW_EXCLUDE_TZDATA := true",
+              "TW_EXCLUDE_TWRPAPP := true",
+              "TW_EXCLUDE_ENCRYPTED_BACKUPS := true",
+              "TW_INCLUDE_CRYPTO := false",
+              "TARGET_USERIMAGES_USE_F2FS := false",
               "",
           ])
           board_cfg_path.write_text("\n".join(kept))
@@ -265,6 +285,8 @@ jobs:
           assert built["rsize"] > 0, "Ramdisk size is 0"
           assert built["ramdisk_magic"] == b"\x1f\x8b", f"Ramdisk is not gzip: {built['ramdisk_magic'].hex()}"
           assert built["raw"].endswith(b"SEANDROIDENFORCE"), "Missing trailing SEANDROIDENFORCE"
+          max_size = 24 * 1024 * 1024
+          assert built["size"] <= max_size, f"recovery.img too large: {built['size']} bytes ({built['size']/1024/1024:.2f} MiB) > {max_size} bytes (24.00 MiB)"
 
           tar_list = subprocess.check_output(["tar", "-tvf", str(rec_tar)], text=True).strip()
           print("=== tar -tvf recovery.tar ===")
@@ -273,14 +295,15 @@ jobs:
           assert str(built["size"]) in tar_list.split(), f"recovery.img size {built['size']} mismatch in tar listing: {tar_list}"
 
           print("=== Header Verification PASSED ===")
-          print(f"recovery.img size={built['size']} sha256={hashlib.sha256(built['raw']).hexdigest()}")
-          print(f"recovery.tar size={rec_tar.stat().st_size} sha256={hashlib.sha256(rec_tar.read_bytes()).hexdigest()}")
+          print(f"recovery.img size={built['size']} ({built['size']/1024/1024:.2f} MiB) sha256={hashlib.sha256(built['raw']).hexdigest()}")
+          print(f"recovery.tar size={rec_tar.stat().st_size} ({rec_tar.stat().st_size/1024/1024:.2f} MiB) sha256={hashlib.sha256(rec_tar.read_bytes()).hexdigest()}")
           print(f"kernel_size={built['ksize']} kernel_sha256={built['ksha256']}")
-          print(f"ramdisk_size={built['rsize']} ramdisk_magic={built['ramdisk_magic'].hex()}")
+          print(f"ramdisk_size={built['rsize']} ({built['rsize']/1024/1024:.2f} MiB) ramdisk_magic={built['ramdisk_magic'].hex()}")
           print(f"board={built['board']} osver=0x{built['osver']:08x} page_size={built['psize']} hdr_ver={built['hdr_ver']}")
           print(f"cmdline={built['cmdline']}")
           PYEOF
-          ls -lh ~/twrp/out/target/product/j6primelte/recovery.img ~/twrp/out/target/product/j6primelte/recovery.tar
+          cp -f /tmp/stock_recovery.img ~/twrp/out/target/product/j6primelte/stock_recovery.img
+          ls -lh ~/twrp/out/target/product/j6primelte/recovery.img ~/twrp/out/target/product/j6primelte/recovery.tar ~/twrp/out/target/product/j6primelte/stock_recovery.img
           df -h
 
       - name: Upload recovery.img and recovery.tar
@@ -290,4 +313,11 @@ jobs:
           path: |
             ~/twrp/out/target/product/j6primelte/recovery.img
             ~/twrp/out/target/product/j6primelte/recovery.tar
+          if-no-files-found: error
+
+      - name: Upload decompressed stock recovery.img (emergency restore)
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-j6primelte-recovery
+          path: ~/twrp/out/target/product/j6primelte/stock_recovery.img
           if-no-files-found: error
