@@ -11,7 +11,7 @@ on:
         default: "https://github.com/ashyx/TWRP_Samsung_j6primelte"
         type: string
       device_tree_branch:
-        description: "Device tree branch (e.g. twrp-10.0 / master / main)"
+        description: "Device tree branch (e.g. master / main)"
         required: true
         default: "master"
         type: string
@@ -27,113 +27,267 @@ jobs:
     timeout-minutes: 120
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Maximize free disk space
         run: |
+          set -e
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
           df -h
 
       - name: Install build dependencies
         run: |
+          set -e
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
             git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
             lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev \
             libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
-            squashfs-tools xsltproc zip zlib1g-dev python3 openjdk-8-jdk
+            squashfs-tools xsltproc zip zlib1g-dev python2 python3 openjdk-8-jdk
+          python2 --version
+          python3 --version
+          lz4 --version
 
       - name: Install repo tool
         run: |
+          set -e
           mkdir -p ~/bin
-          curl -s https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
           chmod a+x ~/bin/repo
-          echo "$HOME/bin" >> $GITHUB_PATH
+          echo "$HOME/bin" >> "$GITHUB_PATH"
 
       - name: Sync minimal TWRP manifest
         run: |
+          set -e
           mkdir -p ~/twrp
           cd ~/twrp
           git config --global user.name "Builder"
           git config --global user.email "builder@example.com"
-          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git -b ${{ inputs.manifest_branch || 'twrp-9.0' }}
-          repo sync -c -j$(nproc) --force-sync --no-clone-bundle --no-tags
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git -b "${{ inputs.manifest_branch || 'twrp-9.0' }}"
+          repo sync -c -j"$(nproc)" --force-sync --no-clone-bundle --no-tags
 
-      - name: Clone j6primelte device tree
+      - name: Clone device tree and apply stock Android 10 kernel and boot header
         run: |
+          set -e
+          test -f "$GITHUB_WORKSPACE/prebuilt_stock/boot.img.lz4"
+          test -f "$GITHUB_WORKSPACE/prebuilt_stock/recovery.img.lz4"
+
           cd ~/twrp
-          git clone --depth=1 -b ${{ inputs.device_tree_branch || 'master' }} ${{ inputs.device_tree_url || 'https://github.com/ashyx/TWRP_Samsung_j6primelte' }} device/samsung/j6primelte
-          ls -la device/samsung/j6primelte
-          # Soong variable mismatch duzeltmesi
-          sed -i "/TARGET_GLOBAL_CFLAGS/d; /TARGET_GLOBAL_CPPFLAGS/d" device/samsung/j6primelte/BoardConfig.mk || true
-          grep -rn "TARGET_GLOBAL" device/samsung/j6primelte/ || true
-          sed -i "s/error: Soong variable check failed/warning: Soong variable check bypassed/g" build/make/core/soong_config.mk 2>/dev/null || true
-          sed -i "s/\$(error Soong variable check failed/\$(warning Soong variable check bypassed/g" build/soong/ui/build/make_vars.go 2>/dev/null || true
+          rm -rf device/samsung/j6primelte
+          git clone --depth=1 -b "${{ inputs.device_tree_branch || 'master' }}" "${{ inputs.device_tree_url || 'https://github.com/ashyx/TWRP_Samsung_j6primelte' }}" device/samsung/j6primelte
+
+          mkdir -p out/target/product/j6primelte
+          lz4 -d -f "$GITHUB_WORKSPACE/prebuilt_stock/boot.img.lz4" out/target/product/j6primelte/boot.img
+          lz4 -d -f "$GITHUB_WORKSPACE/prebuilt_stock/recovery.img.lz4" /tmp/stock_recovery.img
+
+          python3 - <<'PYEOF'
+          import hashlib
+          import pathlib
+          import re
+          import struct
+
+          stock_path = pathlib.Path("/tmp/stock_recovery.img")
+          data = stock_path.read_bytes()
+          assert data[:8] == b"ANDROID!", f"Unexpected magic: {data[:8]!r}"
+
+          ksize, kaddr, rsize, raddr, ssize, saddr, taddr, psize, hdr_ver, osver = struct.unpack_from("<10I", data, 8)
+          assert hdr_ver == 0, f"Expected header_version 0 (no separate dt.img), got {hdr_ver}"
+
+          board = data[48:64].split(b"\x00", 1)[0].decode("ascii")
+          cmdline = data[64:576].split(b"\x00", 1)[0].decode("ascii").strip()
+          extra_cmdline = data[608:1632].split(b"\x00", 1)[0].decode("ascii").strip()
+          if extra_cmdline:
+              cmdline = f"{cmdline} {extra_cmdline}".strip()
+
+          kernel = data[psize : psize + ksize]
+          assert len(kernel) == ksize, f"Truncated kernel: {len(kernel)} != {ksize}"
+          arm_magic = struct.unpack_from("<I", kernel, 0x24)[0]
+          assert arm_magic == 0x016F2818, f"Unexpected ARM zImage magic: 0x{arm_magic:08x}"
+          assert b"\xd0\x0d\xfe\xed" in kernel, "Appended DTB (0xd00dfeed) not found in stock kernel"
+
+          kernel_out = pathlib.Path("device/samsung/j6primelte/zImage-dtb")
+          kernel_out.write_bytes(kernel)
+
+          base = kaddr - 0x00008000
+          kernel_offset = kaddr - base
+          ramdisk_offset = raddr - base
+          second_offset = saddr - base
+          tags_offset = taddr - base
+
+          os_major = (osver >> 25) & 0x7F
+          os_minor = (osver >> 18) & 0x7F
+          os_patch = (osver >> 11) & 0x7F
+          patch_year = ((osver >> 4) & 0x7F) + 2000
+          patch_month = osver & 0xF
+          os_ver_str = f"{os_major}.{os_minor}.{os_patch}"
+          # AOSP 9.0 mkbootimg parse_os_patch_level requires YYYY-MM-DD format
+          patch_str = f"{patch_year:04d}-{patch_month:02d}-01"
+
+          if "androidboot.selinux=" not in cmdline:
+              cmdline = f"{cmdline} androidboot.selinux=permissive".strip()
+
+          mkbootimg_args = (
+              f"--kernel_offset 0x{kernel_offset:08x} "
+              f"--ramdisk_offset 0x{ramdisk_offset:08x} "
+              f"--second_offset 0x{second_offset:08x} "
+              f"--tags_offset 0x{tags_offset:08x} "
+              f"--board {board} "
+              f"--os_version {os_ver_str} "
+              f"--os_patch_level {patch_str} "
+              f"--header_version 0"
+          )
+
+          strip_prefixes = (
+              "TARGET_GLOBAL_CFLAGS",
+              "TARGET_GLOBAL_CPPFLAGS",
+              "TARGET_BOOTLOADER_BOARD_NAME",
+              "BOARD_KERNEL_CMDLINE",
+              "BOARD_KERNEL_BASE",
+              "BOARD_KERNEL_PAGESIZE",
+              "BOARD_MKBOOTIMG_ARGS",
+              "BOARD_KERNEL_SEPARATED_DT",
+              "TARGET_PREBUILT_DTB",
+          )
+          board_cfg_path = pathlib.Path("device/samsung/j6primelte/BoardConfig.mk")
+          lines = board_cfg_path.read_text().splitlines()
+          kept = [
+              line
+              for line in lines
+              if not any(re.match(rf"^\s*{re.escape(prefix)}\b", line) for prefix in strip_prefixes)
+          ]
+          kept.extend([
+              "",
+              "# Stock Android 10 (AP_J610FXXS8CVL3) header overrides",
+              f"TARGET_BOOTLOADER_BOARD_NAME := {board}",
+              f"BOARD_KERNEL_CMDLINE := {cmdline}",
+              f"BOARD_KERNEL_BASE := 0x{base:08x}",
+              f"BOARD_KERNEL_PAGESIZE := {psize}",
+              f"BOARD_MKBOOTIMG_ARGS := {mkbootimg_args}",
+              "",
+          ])
+          board_cfg_path.write_text("\n".join(kept))
+
+          bootimg_mk_path = pathlib.Path("device/samsung/j6primelte/bootimg.mk")
+          bootimg_mk = bootimg_mk_path.read_text()
+          bootimg_mk_updated = bootimg_mk.replace(" $(INSTALLED_DTIMAGE_TARGET)", "")
+          bootimg_mk_updated = bootimg_mk_updated.replace("$(INSTALLED_DTIMAGE_TARGET) ", "")
+          bootimg_mk_updated = bootimg_mk_updated.replace(" --ramdisk $(recovery_ramdisk)", "")
+          bootimg_mk_path.write_text(bootimg_mk_updated)
+
+          kernel_sha256 = hashlib.sha256(kernel).hexdigest()
+          print("=== Extracted Stock Recovery Metadata ===")
+          print(f"kernel_size={ksize} sha256={kernel_sha256}")
+          print(f"base=0x{base:08x} page_size={psize} hdr_ver={hdr_ver}")
+          print(f"kernel_addr=0x{kaddr:08x} ramdisk_addr=0x{raddr:08x} second_addr=0x{saddr:08x} tags_addr=0x{taddr:08x}")
+          print(f"board={board} os_version_raw=0x{osver:08x} ({os_ver_str} / {patch_str})")
+          print(f"cmdline={cmdline}")
+          print("=== Final BoardConfig.mk ===")
+          print(board_cfg_path.read_text())
+          print("=== Final bootimg.mk ===")
+          print(bootimg_mk_path.read_text())
+          PYEOF
 
       - name: Build recoveryimage
         run: |
-          cd ~/twrp
+          set -e
+          mkdir -p "$HOME/py2bin"
+          ln -sf "$(command -v python2)" "$HOME/py2bin/python"
+          export PATH="$HOME/py2bin:$PATH"
+          python --version 2>&1 | grep -q "^Python 2\.7"
+          python --version
+
+          export LC_ALL=C
           export ALLOW_MISSING_DEPENDENCIES=true
+          cd ~/twrp
           source build/envsetup.sh
           lunch omni_j6primelte-eng
-          mkdir -p out/target/product/j6primelte
-          find device/samsung/j6primelte -maxdepth 3 -iname "*dt*" -o -iname "*kernel*" -o -iname "*zimage*"
-          grep -rnE "TARGET_PREBUILT_DT|BOARD_MKBOOTIMG_ARGS|BOARD_KERNEL_SEPARATED_DT|dt\.img" device/samsung/j6primelte/ || true
-          DT_FILE=$(find device/samsung/j6primelte -name "dt.img" | head -n 1)
-          if [ -n "$DT_FILE" ]; then
-            echo "Found dt.img at: $DT_FILE"
-            cp "$DT_FILE" out/target/product/j6primelte/dt.img
-          else
-            echo "WARNING: dt.img repo icinde bulunamadi!"
-          fi
-          mkdir -p out/target/product/j6primelte
-          echo "=== DEVICE TREE DOSYALARI ==="
-          find device/samsung/j6primelte -maxdepth 3 -type f
-          DT_FILE=$(find device/samsung/j6primelte -iname "*dt.img" -o -iname "*dtb*" | head -n 1)
-          if [ -n "$DT_FILE" ]; then
-            echo "Kopyalaniyor: $DT_FILE -> out/target/product/j6primelte/dt.img"
-            cp "$DT_FILE" out/target/product/j6primelte/dt.img
-          else
-            echo "UYARI: dt.img repoda yok, test icin bos olusturuluyor"
-            touch out/target/product/j6primelte/dt.img
-          BOOT_FILE=$(find device/samsung/j6primelte -iname "*boot*.img" -o -iname "*zimage*" | head -n 1)
-          if [ -n "$BOOT_FILE" ]; then
-            echo "Kopyalaniyor: $BOOT_FILE -> out/target/product/j6primelte/boot.img"
-            cp "$BOOT_FILE" out/target/product/j6primelte/boot.img
-          else
-            echo "UYARI: boot.img repoda yok, test icin bos olusturuluyor"
-            touch out/target/product/j6primelte/boot.img
-          fi
-          fi
-          mkdir -p out/target/product/j6primelte
-          if [ ! -f out/target/product/j6primelte/dt.img ]; then
-            DT_FILE=$(find device/samsung/j6primelte -iname "*dt.img" -o -iname "*dtb*" 2>/dev/null | head -n 1)
-            [ -n "$DT_FILE" ] && cp "$DT_FILE" out/target/product/j6primelte/dt.img || touch out/target/product/j6primelte/dt.img
-          fi
-          if [ ! -f out/target/product/j6primelte/boot.img ]; then
-            BOOT_FILE=$(find device/samsung/j6primelte -iname "*boot*.img" -o -iname "*zimage*" 2>/dev/null | head -n 1)
-            [ -n "$BOOT_FILE" ] && cp "$BOOT_FILE" out/target/product/j6primelte/boot.img || touch out/target/product/j6primelte/boot.img
-          fi
-          if command -v python2 >/dev/null 2>&1; then sudo ln -sf $(which python2) /usr/local/bin/python; fi
-          printf "#!/bin/sh\nexit 0\n" > build/make/tools/check_radio_versions.py && chmod +x build/make/tools/check_radio_versions.py
-          STOCK_DIR="$GITHUB_WORKSPACE/prebuilt_stock"
-          mkdir -p out/target/product/j6primelte
-          if [ -f "$STOCK_DIR/boot.img.lz4" ]; then
-            echo "=== Orijinal boot.img.lz4 aciliyor ==="
-            lz4 -d -f "$STOCK_DIR/boot.img.lz4" out/target/product/j6primelte/boot.img
-          fi
-          if [ -f "$STOCK_DIR/recovery.img.lz4" ]; then
-            echo "=== Orijinal recovery.img.lz4 aciliyor ==="
-            lz4 -d -f "$STOCK_DIR/recovery.img.lz4" /tmp/stock_recovery.img
-          fi
-          find build -name "*.py" -type f -exec sed -i -e "s/\.iteritems()/\.items()/g" -e "s/\.iterkeys()/\.keys()/g" -e "s/\.itervalues()/\.values()/g" {} +
-          sed -i 's|$(DUMPKEY_JAR).*|true; touch $@|g' build/make/core/Makefile
-          sed -i 's|java -jar.*DUMPKEY_JAR.*|true; touch $@|g' build/make/core/Makefile
-          grep -n "DUMPKEY_JAR\|DumpPublicKey" build/make/core/Makefile || true
-          mka -k recoveryimage -j$(nproc)
+          mka recoveryimage -j"$(nproc)"
 
-      - name: Upload recovery.img
+      - name: Verify recovery.img and recovery.tar
+        run: |
+          set -e
+          python3 - <<'PYEOF'
+          import hashlib
+          import pathlib
+          import struct
+          import subprocess
+
+          out_dir = pathlib.Path.home() / "twrp/out/target/product/j6primelte"
+          rec_img = out_dir / "recovery.img"
+          rec_tar = out_dir / "recovery.tar"
+          stock_img = pathlib.Path("/tmp/stock_recovery.img")
+
+          assert rec_img.is_file() and rec_img.stat().st_size > 0, "recovery.img missing or empty"
+          assert rec_tar.is_file() and rec_tar.stat().st_size > 0, "recovery.tar missing or empty"
+
+          def parse_img(path):
+              raw = path.read_bytes()
+              assert raw[:8] == b"ANDROID!", f"{path}: bad magic {raw[:8]!r}"
+              ksize, kaddr, rsize, raddr, ssize, saddr, taddr, psize, hdr_ver, osver = struct.unpack_from("<10I", raw, 8)
+              board = raw[48:64].split(b"\x00", 1)[0].decode("ascii")
+              cmdline = raw[64:576].split(b"\x00", 1)[0].decode("ascii").strip()
+              extra = raw[608:1632].split(b"\x00", 1)[0].decode("ascii").strip()
+              if extra:
+                  cmdline = f"{cmdline} {extra}".strip()
+              align = lambda n, p: ((n + p - 1) // p) * p
+              kernel = raw[psize : psize + ksize]
+              ramdisk_off = psize + align(ksize, psize)
+              ramdisk = raw[ramdisk_off : ramdisk_off + rsize]
+              return {
+                  "raw": raw,
+                  "size": len(raw),
+                  "ksize": ksize,
+                  "ksha256": hashlib.sha256(kernel).hexdigest(),
+                  "kaddr": kaddr,
+                  "rsize": rsize,
+                  "raddr": raddr,
+                  "ssize": ssize,
+                  "saddr": saddr,
+                  "taddr": taddr,
+                  "psize": psize,
+                  "hdr_ver": hdr_ver,
+                  "osver": osver,
+                  "board": board,
+                  "cmdline": cmdline,
+                  "ramdisk_magic": ramdisk[:2],
+              }
+
+          stock = parse_img(stock_img)
+          built = parse_img(rec_img)
+
+          for field in ("hdr_ver", "ksize", "ksha256", "kaddr", "raddr", "saddr", "taddr", "psize", "board", "osver"):
+              assert built[field] == stock[field], f"Header mismatch on {field}: built={built[field]!r} stock={stock[field]!r}"
+
+          assert "androidboot.selinux=permissive" in built["cmdline"], f"Missing permissive flag in cmdline: {built['cmdline']!r}"
+          assert built["rsize"] > 0, "Ramdisk size is 0"
+          assert built["ramdisk_magic"] == b"\x1f\x8b", f"Ramdisk is not gzip: {built['ramdisk_magic'].hex()}"
+          assert built["raw"].endswith(b"SEANDROIDENFORCE"), "Missing trailing SEANDROIDENFORCE"
+
+          tar_list = subprocess.check_output(["tar", "-tvf", str(rec_tar)], text=True).strip()
+          print("=== tar -tvf recovery.tar ===")
+          print(tar_list)
+          assert "recovery.img" in tar_list, "recovery.img not found inside recovery.tar"
+          assert str(built["size"]) in tar_list.split(), f"recovery.img size {built['size']} mismatch in tar listing: {tar_list}"
+
+          print("=== Header Verification PASSED ===")
+          print(f"recovery.img size={built['size']} sha256={hashlib.sha256(built['raw']).hexdigest()}")
+          print(f"recovery.tar size={rec_tar.stat().st_size} sha256={hashlib.sha256(rec_tar.read_bytes()).hexdigest()}")
+          print(f"kernel_size={built['ksize']} kernel_sha256={built['ksha256']}")
+          print(f"ramdisk_size={built['rsize']} ramdisk_magic={built['ramdisk_magic'].hex()}")
+          print(f"board={built['board']} osver=0x{built['osver']:08x} page_size={built['psize']} hdr_ver={built['hdr_ver']}")
+          print(f"cmdline={built['cmdline']}")
+          PYEOF
+          ls -lh ~/twrp/out/target/product/j6primelte/recovery.img ~/twrp/out/target/product/j6primelte/recovery.tar
+          df -h
+
+      - name: Upload recovery.img and recovery.tar
         uses: actions/upload-artifact@v4
         with:
           name: twrp-j6primelte-recovery
-          path: ~/twrp/out/target/product/j6primelte/recovery.img
+          path: |
+            ~/twrp/out/target/product/j6primelte/recovery.img
+            ~/twrp/out/target/product/j6primelte/recovery.tar
+          if-no-files-found: error
