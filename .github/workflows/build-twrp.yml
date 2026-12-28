@@ -69,7 +69,7 @@ jobs:
           repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git -b "${{ inputs.manifest_branch || 'twrp-9.0' }}"
           repo sync -c -j"$(nproc)" --force-sync --no-clone-bundle --no-tags
 
-      - name: Clone device tree and apply stock Android 10 kernel and boot header
+      - name: Clone device tree, keep permissive ashyx kernel, and apply stock Android 10 boot header
         run: |
           set -e
           test -f "$GITHUB_WORKSPACE/prebuilt_stock/boot.img.lz4"
@@ -88,6 +88,7 @@ jobs:
           import pathlib
           import re
           import struct
+          import zlib
 
           stock_path = pathlib.Path("/tmp/stock_recovery.img")
           data = stock_path.read_bytes()
@@ -102,14 +103,21 @@ jobs:
           if extra_cmdline:
               cmdline = f"{cmdline} {extra_cmdline}".strip()
 
-          kernel = data[psize : psize + ksize]
-          assert len(kernel) == ksize, f"Truncated kernel: {len(kernel)} != {ksize}"
+          # Preserve ashyx's permissive, DEFEX/PROCA-free zImage-dtb instead of overwriting with stock kernel
+          kernel_path = pathlib.Path("device/samsung/j6primelte/zImage-dtb")
+          assert kernel_path.is_file(), f"Missing ashyx kernel at {kernel_path}"
+          kernel = kernel_path.read_bytes()
           arm_magic = struct.unpack_from("<I", kernel, 0x24)[0]
-          assert arm_magic == 0x016F2818, f"Unexpected ARM zImage magic: 0x{arm_magic:08x}"
-          assert b"\xd0\x0d\xfe\xed" in kernel, "Appended DTB (0xd00dfeed) not found in stock kernel"
+          assert arm_magic == 0x016F2818, f"Unexpected ARM zImage magic in ashyx kernel: 0x{arm_magic:08x}"
+          assert b"\xd0\x0d\xfe\xed" in kernel, "Appended DTB (0xd00dfeed) not found in ashyx kernel"
 
-          kernel_out = pathlib.Path("device/samsung/j6primelte/zImage-dtb")
-          kernel_out.write_bytes(kernel)
+          gz_off = kernel.find(b"\x1f\x8b\x08")
+          assert gz_off != -1, "Gzip kernel stream not found in ashyx zImage-dtb"
+          kdec = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(kernel[gz_off:])
+          assert b"config_always_enforce" not in kdec, "ashyx kernel unexpectedly contains config_always_enforce"
+          assert b"DEFEX_LSM" not in kdec, "ashyx kernel unexpectedly contains DEFEX_LSM"
+          assert b"PROCA:" not in kdec, "ashyx kernel unexpectedly contains PROCA"
+          assert b"SELinux:  Starting in permissive mode" in kdec, "ashyx kernel missing SELinux permissive startup string"
 
           base = kaddr - 0x00008000
           kernel_offset = kaddr - base
@@ -198,8 +206,10 @@ jobs:
           bootimg_mk_path.write_text(bootimg_mk_updated)
 
           kernel_sha256 = hashlib.sha256(kernel).hexdigest()
-          print("=== Extracted Stock Recovery Metadata ===")
-          print(f"kernel_size={ksize} sha256={kernel_sha256}")
+          print("=== Preserved Permissive ashyx Kernel ===")
+          print(f"ashyx_kernel_size={len(kernel)} sha256={kernel_sha256} decompressed_size={len(kdec)}")
+          print("=== Extracted Stock Recovery Header Metadata ===")
+          print(f"stock_kernel_size={ksize} (NOT used - stock kernel has ALWAYS_ENFORCE/DEFEX/PROCA)")
           print(f"base=0x{base:08x} page_size={psize} hdr_ver={hdr_ver}")
           print(f"kernel_addr=0x{kaddr:08x} ramdisk_addr=0x{raddr:08x} second_addr=0x{saddr:08x} tags_addr=0x{taddr:08x}")
           print(f"board={board} os_version_raw=0x{osver:08x} ({os_ver_str} / {patch_str})")
@@ -234,11 +244,13 @@ jobs:
           import pathlib
           import struct
           import subprocess
+          import zlib
 
           out_dir = pathlib.Path.home() / "twrp/out/target/product/j6primelte"
           rec_img = out_dir / "recovery.img"
           rec_tar = out_dir / "recovery.tar"
           stock_img = pathlib.Path("/tmp/stock_recovery.img")
+          ashyx_kernel = (pathlib.Path.home() / "twrp/device/samsung/j6primelte/zImage-dtb").read_bytes()
 
           assert rec_img.is_file() and rec_img.stat().st_size > 0, "recovery.img missing or empty"
           assert rec_tar.is_file() and rec_tar.stat().st_size > 0, "recovery.tar missing or empty"
@@ -259,6 +271,7 @@ jobs:
               return {
                   "raw": raw,
                   "size": len(raw),
+                  "kernel": kernel,
                   "ksize": ksize,
                   "ksha256": hashlib.sha256(kernel).hexdigest(),
                   "kaddr": kaddr,
@@ -278,8 +291,21 @@ jobs:
           stock = parse_img(stock_img)
           built = parse_img(rec_img)
 
-          for field in ("hdr_ver", "ksize", "ksha256", "kaddr", "raddr", "saddr", "taddr", "psize", "board", "osver"):
+          for field in ("hdr_ver", "kaddr", "raddr", "saddr", "taddr", "psize", "board", "osver"):
               assert built[field] == stock[field], f"Header mismatch on {field}: built={built[field]!r} stock={stock[field]!r}"
+
+          ashyx_sha256 = hashlib.sha256(ashyx_kernel).hexdigest()
+          assert built["ksize"] == len(ashyx_kernel), f"Kernel size mismatch vs ashyx: built={built['ksize']} ashyx={len(ashyx_kernel)}"
+          assert built["ksha256"] == ashyx_sha256, f"Kernel SHA-256 mismatch vs ashyx: built={built['ksha256']} ashyx={ashyx_sha256}"
+          assert b"\xd0\x0d\xfe\xed" in built["kernel"], "Appended DTB (0xd00dfeed) missing in built kernel"
+
+          gz_off = built["kernel"].find(b"\x1f\x8b\x08")
+          assert gz_off != -1, "Gzip kernel stream not found in built kernel"
+          kdec = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(built["kernel"][gz_off:])
+          assert b"config_always_enforce" not in kdec, "Built kernel unexpectedly contains config_always_enforce"
+          assert b"DEFEX_LSM" not in kdec, "Built kernel unexpectedly contains DEFEX_LSM"
+          assert b"PROCA:" not in kdec, "Built kernel unexpectedly contains PROCA"
+          assert b"SELinux:  Starting in permissive mode" in kdec, "Built kernel missing SELinux permissive startup string"
 
           assert "androidboot.selinux=permissive" in built["cmdline"], f"Missing permissive flag in cmdline: {built['cmdline']!r}"
           assert built["rsize"] > 0, "Ramdisk size is 0"
@@ -294,10 +320,10 @@ jobs:
           assert "recovery.img" in tar_list, "recovery.img not found inside recovery.tar"
           assert str(built["size"]) in tar_list.split(), f"recovery.img size {built['size']} mismatch in tar listing: {tar_list}"
 
-          print("=== Header Verification PASSED ===")
+          print("=== Header & Permissive Kernel Verification PASSED ===")
           print(f"recovery.img size={built['size']} ({built['size']/1024/1024:.2f} MiB) sha256={hashlib.sha256(built['raw']).hexdigest()}")
           print(f"recovery.tar size={rec_tar.stat().st_size} ({rec_tar.stat().st_size/1024/1024:.2f} MiB) sha256={hashlib.sha256(rec_tar.read_bytes()).hexdigest()}")
-          print(f"kernel_size={built['ksize']} kernel_sha256={built['ksha256']}")
+          print(f"kernel_size={built['ksize']} kernel_sha256={built['ksha256']} (ashyx permissive, DEFEX/PROCA-free)")
           print(f"ramdisk_size={built['rsize']} ({built['rsize']/1024/1024:.2f} MiB) ramdisk_magic={built['ramdisk_magic'].hex()}")
           print(f"board={built['board']} osver=0x{built['osver']:08x} page_size={built['psize']} hdr_ver={built['hdr_ver']}")
           print(f"cmdline={built['cmdline']}")
